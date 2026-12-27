@@ -630,7 +630,7 @@ jobs:
                 --pattern "$pattern" \
                 --dir "$STOCK_DIR" \
                 --clobber 2>/dev/null; then
-                mv -f "$STOCK_DIR/$pattern" "$dest"
+                [ "$STOCK_DIR/$pattern" = "$dest" ] || mv -f "$STOCK_DIR/$pattern" "$dest"
                 return 0
               fi
               echo "WARNING: Asset '$pattern' not found in release '$SUKISU_RELEASE_TAG'; falling back to latest release..."
@@ -639,7 +639,7 @@ jobs:
                 --pattern "$pattern" \
                 --dir "$STOCK_DIR" \
                 --clobber
-              mv -f "$STOCK_DIR/$pattern" "$dest"
+              [ "$STOCK_DIR/$pattern" = "$dest" ] || mv -f "$STOCK_DIR/$pattern" "$dest"
             }
 
             if [ "$USE_PREBUILT_LKM" = "true" ]; then
