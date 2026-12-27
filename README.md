@@ -42,7 +42,9 @@ https://download.lineageos.org/api/v2/devices/erhai/builds
 | 变量                                             | 默认值                                                                                         | 说明                             |
 | ------------------------------------------------ | ---------------------------------------------------------------------------------------------- | -------------------------------- |
 | `DEVICE_CODENAME`                                | `erhai`                                                                                        | LineageOS 设备代号               |
-| `KERNEL_REPO_SLUG` / `KERNEL_REPO_URL`           | `LineageOS/android_kernel_oneplus_sm8750`                                                      | 内核源码仓库                     |
+| `KERNEL_REPO_SLUG` / `KERNEL_REPO_URL` / `KERNEL_DIR_NAME` | `LineageOS/android_kernel_oneplus_sm8750`（`sm8750`） | 内核源码仓库及目录名 |
+| `KERNEL_MODULES_REPO_SLUG` / `KERNEL_MODULES_REPO_URL` / `KERNEL_MODULES_DIR_NAME` | `LineageOS/android_kernel_oneplus_sm8750-modules`（`sm8750-modules`） | 伴生模块仓库（满足内核树相对符号链接） |
+| `KERNEL_DEVICETREES_REPO_SLUG` / `KERNEL_DEVICETREES_REPO_URL` / `KERNEL_DEVICETREES_DIR_NAME` | `LineageOS/android_kernel_oneplus_sm8750-devicetrees`（`sm8750-devicetrees`） | 伴生设备树仓库（满足内核树相对符号链接） |
 | `KERNEL_BASE_DEFCONFIG`                          | `gki_defconfig`                                                                                | 基础 defconfig                   |
 | `KERNEL_CONFIG_FRAGMENTS`                        | `vendor/sun_perf.config vendor/oplus/sun_perf.config`                                          | 按顺序合并的配置片段（空格分隔） |
 | `KERNEL_ADDITIONAL_FLAGS`                        | `TARGET_BOARD_PLATFORM=sun CONFIG_OPLUS_DEVICE_DTBS=y CONFIG_ERHAI_DTB=y OPLUS_WIFI_ONLY=true` | 额外 make 参数（空格分隔）       |

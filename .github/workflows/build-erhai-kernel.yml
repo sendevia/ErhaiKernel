@@ -71,6 +71,13 @@ env:
   DEVICE_CODENAME: erhai
   KERNEL_REPO_SLUG: LineageOS/android_kernel_oneplus_sm8750
   KERNEL_REPO_URL: https://github.com/LineageOS/android_kernel_oneplus_sm8750.git
+  KERNEL_DIR_NAME: sm8750
+  KERNEL_MODULES_REPO_SLUG: LineageOS/android_kernel_oneplus_sm8750-modules
+  KERNEL_MODULES_REPO_URL: https://github.com/LineageOS/android_kernel_oneplus_sm8750-modules.git
+  KERNEL_MODULES_DIR_NAME: sm8750-modules
+  KERNEL_DEVICETREES_REPO_SLUG: LineageOS/android_kernel_oneplus_sm8750-devicetrees
+  KERNEL_DEVICETREES_REPO_URL: https://github.com/LineageOS/android_kernel_oneplus_sm8750-devicetrees.git
+  KERNEL_DEVICETREES_DIR_NAME: sm8750-devicetrees
   KERNEL_BASE_DEFCONFIG: gki_defconfig
   KERNEL_CONFIG_FRAGMENTS: vendor/sun_perf.config vendor/oplus/sun_perf.config
   KERNEL_ADDITIONAL_FLAGS: TARGET_BOARD_PLATFORM=sun CONFIG_OPLUS_DEVICE_DTBS=y CONFIG_ERHAI_DTB=y OPLUS_WIFI_ONLY=true
@@ -401,13 +408,35 @@ jobs:
           set -euo pipefail
           mkdir -p "$WORK_DIR/out" "$WORK_DIR/stock" "$WORK_DIR/release"
 
-          echo "Cloning $KERNEL_REPO_URL ($KERNEL_BRANCH)..."
-          git clone --depth=1 --branch "$KERNEL_BRANCH" "$KERNEL_REPO_URL" "$WORK_DIR/kernel"
-          KERNEL_SHA="$(git -C "$WORK_DIR/kernel" rev-parse HEAD)"
+          KERNEL_DIR="$WORK_DIR/$KERNEL_DIR_NAME"
+          MODULES_DIR="$WORK_DIR/$KERNEL_MODULES_DIR_NAME"
+          DEVICETREES_DIR="$WORK_DIR/$KERNEL_DEVICETREES_DIR_NAME"
+
+          clone_sibling_repo() {
+            local url="$1"
+            local dest="$2"
+            local branch="$3"
+            echo "Cloning $url ($branch) -> $dest..."
+            if ! git clone --depth=1 --branch "$branch" "$url" "$dest"; then
+              echo "WARNING: Branch '$branch' not found in $url; falling back to default branch."
+              git clone --depth=1 "$url" "$dest"
+            fi
+          }
+
+          echo "Cloning $KERNEL_REPO_URL ($KERNEL_BRANCH) -> $KERNEL_DIR..."
+          git clone --depth=1 --branch "$KERNEL_BRANCH" "$KERNEL_REPO_URL" "$KERNEL_DIR"
+          clone_sibling_repo "$KERNEL_MODULES_REPO_URL" "$MODULES_DIR" "$KERNEL_BRANCH"
+          clone_sibling_repo "$KERNEL_DEVICETREES_REPO_URL" "$DEVICETREES_DIR" "$KERNEL_BRANCH"
+
+          # Verify sibling symlinks used by Kconfig and DTS resolve cleanly
+          test -f "$KERNEL_DIR/drivers/base/kernelFwUpdate/Kconfig"
+          test -d "$KERNEL_DIR/arch/arm64/boot/dts/vendor"
+
+          KERNEL_SHA="$(git -C "$KERNEL_DIR" rev-parse HEAD)"
           KERNEL_SHORT_SHA="${KERNEL_SHA:0:12}"
-          KVER_MAJOR="$(awk '/^VERSION = /{print $3}' "$WORK_DIR/kernel/Makefile")"
-          KVER_PATCH="$(awk '/^PATCHLEVEL = /{print $3}' "$WORK_DIR/kernel/Makefile")"
-          KVER_SUB="$(awk '/^SUBLEVEL = /{print $3}' "$WORK_DIR/kernel/Makefile")"
+          KVER_MAJOR="$(awk '/^VERSION = /{print $3}' "$KERNEL_DIR/Makefile")"
+          KVER_PATCH="$(awk '/^PATCHLEVEL = /{print $3}' "$KERNEL_DIR/Makefile")"
+          KVER_SUB="$(awk '/^SUBLEVEL = /{print $3}' "$KERNEL_DIR/Makefile")"
           KERNEL_VERSION="${KVER_MAJOR}.${KVER_PATCH}.${KVER_SUB}"
           echo "Kernel version: $KERNEL_VERSION ($KERNEL_SHORT_SHA)"
 
@@ -447,7 +476,7 @@ jobs:
         id: droidspaces_patch
         run: |
           set -euo pipefail
-          KERNEL_DIR="$WORK_DIR/kernel"
+          KERNEL_DIR="$WORK_DIR/$KERNEL_DIR_NAME"
           OUT_DIR="$WORK_DIR/out"
           DS_DIR="$WORK_DIR/Droidspaces-OSS"
           DS_DOC="$DS_DIR/Documentation/Kernel-Configuration.md"
@@ -523,7 +552,7 @@ jobs:
           KSU_VERSION: ${{ steps.clone.outputs.ksu_version }}
         run: |
           set -euo pipefail
-          KERNEL_DIR="$WORK_DIR/kernel"
+          KERNEL_DIR="$WORK_DIR/$KERNEL_DIR_NAME"
           OUT_DIR="$WORK_DIR/out"
 
           read -r -a EXTRA_FLAGS <<< "$KERNEL_ADDITIONAL_FLAGS"
@@ -591,7 +620,7 @@ jobs:
         run: |
           set -euo pipefail
           KSUD_BIN="$KSUD_CACHE_DIR/ksud"
-          KERNEL_DIR="$WORK_DIR/kernel"
+          KERNEL_DIR="$WORK_DIR/$KERNEL_DIR_NAME"
           OUT_DIR="$WORK_DIR/out"
           STOCK_DIR="$WORK_DIR/stock"
           REL_DIR="$WORK_DIR/release"
