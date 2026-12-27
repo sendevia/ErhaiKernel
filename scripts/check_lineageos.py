@@ -99,7 +99,6 @@ def extract_metadata(
     date = str(build.get("date", "")).strip()
     dt = int(build.get("datetime", 0))
     build_type = str(build.get("type", "")).strip()
-    os_patch_level = str(build.get("os_patch_level", "")).strip()
     raw_files: object = build.get("files")
     files: list[dict[str, Any]] = []
     if raw_files is not None:
@@ -113,6 +112,11 @@ def extract_metadata(
                     f"Unexpected file entry type in build entry: {type(item).__name__}"
                 )
             files.append(cast(dict[str, Any], item))
+    raw_patch: object = build.get("os_patch_level") or next(
+        (entry.get("os_patch_level") for entry in files if entry.get("os_patch_level")),
+        "",
+    )
+    os_patch_level = str(raw_patch).strip()
 
     if not version or not date or not dt:
         raise RuntimeError(f"Build entry missing version/date/datetime: {build}")

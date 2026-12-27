@@ -85,6 +85,26 @@ def _dedupe(items: list[str]) -> tuple[str, ...]:
     return tuple(out)
 
 
+def _extract_fenced_blocks(section: str) -> list[str]:
+    """Extract all top-level fenced code blocks cleanly line-by-line."""
+    blocks: list[str] = []
+    in_fence = False
+    current: list[str] = []
+    for raw_line in section.splitlines():
+        stripped = raw_line.strip()
+        if stripped.startswith("```"):
+            if in_fence:
+                blocks.append("\n".join(current))
+                current = []
+                in_fence = False
+            else:
+                in_fence = True
+            continue
+        if in_fence:
+            current.append(raw_line)
+    return blocks
+
+
 def parse_droidspaces_gki_doc(
     doc_path: Path,
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
@@ -102,9 +122,7 @@ def parse_droidspaces_gki_doc(
     section = rest[: next_sec.start()] if next_sec else rest
 
     # Locate the fenced code block containing the GKI options
-    blocks: list[str] = re.findall(
-        r"```(?:makefile|make|kconfig|ini)?\r?\n(.*?)\r?\n```", section, re.DOTALL
-    )
+    blocks: list[str] = _extract_fenced_blocks(section)
     target_block: str | None = None
     for block in blocks:
         if "CONFIG_SYSVIPC=y" in block and "CONFIG_PID_NS=y" in block:

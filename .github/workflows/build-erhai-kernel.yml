@@ -82,7 +82,7 @@ env:
 jobs:
   check-lineageos:
     name: Check latest LineageOS build & upstream refs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     outputs:
       should_build: ${{ steps.decide.outputs.should_build }}
       target_tag: ${{ steps.decide.outputs.target_tag }}
@@ -110,7 +110,7 @@ jobs:
       extra_configs: ${{ steps.resolve.outputs.extra_configs }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Check latest LineageOS build metadata
         id: los
@@ -255,7 +255,7 @@ jobs:
     name: Build Droidspaces kernel & SukiSU-Nova images
     needs: check-lineageos
     if: needs.check-lineageos.outputs.should_build == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
       WORK_DIR: /tmp/erhai-work
@@ -286,7 +286,7 @@ jobs:
       EXTRA_CONFIGS: ${{ needs.check-lineageos.outputs.extra_configs }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Free runner disk space
         run: |
@@ -349,7 +349,7 @@ jobs:
 
       - name: Restore AOSP Clang cache
         id: clang_cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.CLANG_DIR }}
           key: ${{ steps.clang_meta.outputs.cache_key }}
@@ -440,7 +440,7 @@ jobs:
             echo "droidspaces_short_sha=$DROIDSPACES_SHORT_SHA"
             echo "sukisu_short_sha=$SUKISU_SHORT_SHA"
             echo "ksu_version=$KSU_VERSION"
-            echo "ksud_cache_key=ksud-x86_64-${SUKISU_SHORT_SHA}-${CARGO_LOCK_HASH:0:16}"
+            echo "ksud_cache_key=ksud-ubuntu-latest-x86_64-${SUKISU_SHORT_SHA}-${CARGO_LOCK_HASH:0:16}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Apply live Droidspaces patches and configure kernel
@@ -557,7 +557,7 @@ jobs:
 
       - name: Restore host ksud cache
         id: ksud_cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.KSUD_CACHE_DIR }}
           key: ${{ steps.clone.outputs.ksud_cache_key }}
@@ -739,7 +739,7 @@ jobs:
           cat "$REL_DIR/SHA256SUMS.txt"
 
       - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ env.TARGET_TAG }}
           path: ${{ env.WORK_DIR }}/release/*
@@ -765,7 +765,9 @@ jobs:
             echo ""
             echo "- LineageOS build: \`${BUILD_ID}\` (\`${LOS_TYPE}\`)"
             echo "- LineageOS datetime: ${LOS_DATETIME}"
-            echo "- Security patch level: \`${OS_PATCH_LEVEL}\`"
+            if [ -n "$OS_PATCH_LEVEL" ]; then
+              echo "- Security patch level: \`${OS_PATCH_LEVEL}\`"
+            fi
             echo "- Kernel: \`${KERNEL_REPO_SLUG}@${KERNEL_BRANCH}\` (\`${KERNEL_VERSION}\`, \`${KERNEL_SHORT_SHA}\`)"
             echo "- Droidspaces-OSS: \`${DROIDSPACES_REF}\` (\`${DROIDSPACES_SHORT_SHA}\`, slots: \`${RESOLVED_KABI_SLOTS}\`, patches: \`${APPLIED_PATCHES}\`, optional configs: \`${ENABLE_OPTIONAL_CONFIGS}\`)"
             if [ -n "$EXTRA_CONFIGS" ]; then
