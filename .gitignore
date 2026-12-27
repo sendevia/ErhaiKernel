@@ -1,0 +1,16 @@
+# Build & work directories
+out/
+work/
+release/
+stock/
+.toolchains/
+
+# Binary artifacts
+*.img
+*.ko
+*.tar.gz
+*.zip
+
+# Python cache
+__pycache__/
+*.py[cod]

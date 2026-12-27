@@ -1,0 +1,805 @@
+name: Build LineageOS Erhai Kernel & SukiSU-Nova init_boot
+
+on:
+  schedule:
+    # Poll LineageOS official builds for erhai daily at 00:00 UTC
+    - cron: "0 0 * * *"
+  workflow_dispatch:
+    inputs:
+      force_build:
+        description: "Force rebuild even if this LineageOS build already has a release"
+        type: boolean
+        required: false
+        default: false
+      kernel_branch_override:
+        description: "Override LineageOS kernel branch (empty = auto-detect from build version)"
+        type: string
+        required: false
+        default: ""
+      sukisu_ref:
+        description: "SukiSU-Nova tag/branch/commit override (empty = latest release tag & commit)"
+        type: string
+        required: false
+        default: ""
+      droidspaces_ref:
+        description: "Droidspaces-OSS tag/branch/commit override (empty = latest default branch commit)"
+        type: string
+        required: false
+        default: ""
+      ksu_mode:
+        description: "SukiSU-Nova mode (lkm: patched init_boot.img, gki: built into kernel Image)"
+        type: choice
+        required: false
+        default: "lkm"
+        options:
+          - lkm
+          - gki
+      use_prebuilt_lkm:
+        description: "Use prebuilt android15-6.6 kernelsu.ko from SukiSU-Nova release instead of compiling"
+        type: boolean
+        required: false
+        default: false
+      kabi_slots:
+        description: "ANDROID_KABI_RESERVE slots for Droidspaces SYSVIPC patch in task_struct"
+        type: choice
+        required: false
+        default: "auto"
+        options:
+          - auto
+          - "6_7_8"
+          - "3_4_5"
+          - "1_2_3"
+      enable_optional_configs:
+        description: "Enable optional ABI-safe Droidspaces options parsed from upstream docs"
+        type: boolean
+        required: false
+        default: true
+      extra_configs:
+        description: "Extra kernel configs (space/comma separated, e.g. CONFIG_FOO=y CONFIG_BAR=n)"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-erhai-kernel
+  cancel-in-progress: false
+
+env:
+  DEVICE_CODENAME: erhai
+  KERNEL_REPO_SLUG: LineageOS/android_kernel_oneplus_sm8750
+  KERNEL_REPO_URL: https://github.com/LineageOS/android_kernel_oneplus_sm8750.git
+  KERNEL_BASE_DEFCONFIG: gki_defconfig
+  KERNEL_CONFIG_FRAGMENTS: vendor/sun_perf.config vendor/oplus/sun_perf.config
+  KERNEL_ADDITIONAL_FLAGS: TARGET_BOARD_PLATFORM=sun CONFIG_OPLUS_DEVICE_DTBS=y CONFIG_ERHAI_DTB=y OPLUS_WIFI_ONLY=true
+  DROIDSPACES_REPO_SLUG: ravindu644/Droidspaces-OSS
+  DROIDSPACES_REPO_URL: https://github.com/ravindu644/Droidspaces-OSS.git
+  SUKISU_REPO_SLUG: SukiSU-Nova/SukiSU-Nova
+  SUKISU_REPO_URL: https://github.com/SukiSU-Nova/SukiSU-Nova.git
+
+jobs:
+  check-lineageos:
+    name: Check latest LineageOS build & upstream refs
+    runs-on: ubuntu-24.04
+    outputs:
+      should_build: ${{ steps.decide.outputs.should_build }}
+      target_tag: ${{ steps.decide.outputs.target_tag }}
+      existing_release: ${{ steps.decide.outputs.existing_release }}
+      los_version: ${{ steps.los.outputs.los_version }}
+      los_date: ${{ steps.los.outputs.los_date }}
+      los_date_compact: ${{ steps.los.outputs.los_date_compact }}
+      los_datetime: ${{ steps.los.outputs.los_datetime }}
+      los_type: ${{ steps.los.outputs.los_type }}
+      os_patch_level: ${{ steps.los.outputs.os_patch_level }}
+      build_id: ${{ steps.los.outputs.build_id }}
+      kernel_branch: ${{ steps.resolve.outputs.kernel_branch }}
+      sukisu_release_tag: ${{ steps.resolve.outputs.sukisu_release_tag }}
+      sukisu_commit: ${{ steps.resolve.outputs.sukisu_commit }}
+      droidspaces_ref: ${{ steps.resolve.outputs.droidspaces_ref }}
+      droidspaces_commit: ${{ steps.resolve.outputs.droidspaces_commit }}
+      boot_url: ${{ steps.los.outputs.boot_url }}
+      boot_sha256: ${{ steps.los.outputs.boot_sha256 }}
+      init_boot_url: ${{ steps.los.outputs.init_boot_url }}
+      init_boot_sha256: ${{ steps.los.outputs.init_boot_sha256 }}
+      ksu_mode: ${{ steps.resolve.outputs.ksu_mode }}
+      use_prebuilt_lkm: ${{ steps.resolve.outputs.use_prebuilt_lkm }}
+      kabi_slots: ${{ steps.resolve.outputs.kabi_slots }}
+      enable_optional_configs: ${{ steps.resolve.outputs.enable_optional_configs }}
+      extra_configs: ${{ steps.resolve.outputs.extra_configs }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check latest LineageOS build metadata
+        id: los
+        run: |
+          python3 scripts/check_lineageos.py \
+            --device "$DEVICE_CODENAME" \
+            --github-output "$GITHUB_OUTPUT" \
+            --metadata-out /tmp/lineage_build_info.json
+
+      - name: Dynamically resolve kernel branch, SukiSU-Nova and Droidspaces-OSS refs
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH_OVERRIDE: ${{ inputs.kernel_branch_override }}
+          SUKISU_INPUT: ${{ inputs.sukisu_ref }}
+          DROIDSPACES_INPUT: ${{ inputs.droidspaces_ref }}
+          KSU_MODE_INPUT: ${{ inputs.ksu_mode }}
+          PREBUILT_LKM_INPUT: ${{ inputs.use_prebuilt_lkm }}
+          KABI_SLOTS_INPUT: ${{ inputs.kabi_slots }}
+          OPTIONAL_CFG_INPUT: ${{ inputs.enable_optional_configs }}
+          EXTRA_CONFIGS_INPUT: ${{ inputs.extra_configs }}
+          DETECTED_BRANCH: ${{ steps.los.outputs.kernel_branch }}
+        run: |
+          set -euo pipefail
+
+          # Defaults for scheduled runs (where inputs are empty)
+          KSU_MODE="${KSU_MODE_INPUT:-lkm}"
+          PREBUILT_LKM="${PREBUILT_LKM_INPUT:-false}"
+          KABI_SLOTS="${KABI_SLOTS_INPUT:-auto}"
+          OPTIONAL_CFG="${OPTIONAL_CFG_INPUT:-true}"
+          EXTRA_CONFIGS="${EXTRA_CONFIGS_INPUT:-}"
+
+          # 1. Kernel branch
+          if [ -n "$BRANCH_OVERRIDE" ]; then
+            KERNEL_BRANCH="$BRANCH_OVERRIDE"
+          else
+            CANDIDATE="$DETECTED_BRANCH"
+            if git ls-remote --exit-code --heads "$KERNEL_REPO_URL" "$CANDIDATE" >/dev/null 2>&1; then
+              KERNEL_BRANCH="$CANDIDATE"
+            else
+              echo "WARNING: Branch '$CANDIDATE' not found in $KERNEL_REPO_SLUG; falling back to default branch."
+              KERNEL_BRANCH="$(gh api "repos/${KERNEL_REPO_SLUG}" --jq .default_branch)"
+            fi
+          fi
+
+          # 2. SukiSU-Nova: dynamically fetch latest release tag and resolve exact commit SHA
+          LATEST_SUKISU_TAG="$(gh api "repos/${SUKISU_REPO_SLUG}/releases/latest" --jq .tag_name)"
+          if [ -n "$SUKISU_INPUT" ]; then
+            SUKISU_COMMIT="$(gh api "repos/${SUKISU_REPO_SLUG}/commits/${SUKISU_INPUT}" --jq .sha)"
+            if gh api "repos/${SUKISU_REPO_SLUG}/releases/tags/${SUKISU_INPUT}" --jq .tag_name >/dev/null 2>&1; then
+              SUKISU_RELEASE_TAG="$SUKISU_INPUT"
+            else
+              echo "INFO: '$SUKISU_INPUT' is not a release tag; will download ksuinit/prebuilt LKM from latest release '$LATEST_SUKISU_TAG'."
+              SUKISU_RELEASE_TAG="$LATEST_SUKISU_TAG"
+            fi
+          else
+            SUKISU_RELEASE_TAG="$LATEST_SUKISU_TAG"
+            SUKISU_COMMIT="$(gh api "repos/${SUKISU_REPO_SLUG}/commits/${SUKISU_RELEASE_TAG}" --jq .sha)"
+          fi
+
+          # 3. Droidspaces-OSS: dynamically resolve default branch (or override) and exact commit SHA
+          if [ -n "$DROIDSPACES_INPUT" ]; then
+            DROIDSPACES_REF="$DROIDSPACES_INPUT"
+          else
+            DROIDSPACES_REF="$(gh api "repos/${DROIDSPACES_REPO_SLUG}" --jq .default_branch)"
+          fi
+          DROIDSPACES_COMMIT="$(gh api "repos/${DROIDSPACES_REPO_SLUG}/commits/${DROIDSPACES_REF}" --jq .sha)"
+
+          echo "Resolved KERNEL_BRANCH=$KERNEL_BRANCH"
+          echo "Resolved SUKISU_RELEASE_TAG=$SUKISU_RELEASE_TAG (commit=$SUKISU_COMMIT)"
+          echo "Resolved DROIDSPACES_REF=$DROIDSPACES_REF (commit=$DROIDSPACES_COMMIT)"
+          echo "Mode: ksu_mode=$KSU_MODE, use_prebuilt_lkm=$PREBUILT_LKM, kabi_slots=$KABI_SLOTS, enable_optional_configs=$OPTIONAL_CFG"
+          if [ -n "$EXTRA_CONFIGS" ]; then
+            echo "Extra configs: $EXTRA_CONFIGS"
+          fi
+
+          {
+            echo "kernel_branch=$KERNEL_BRANCH"
+            echo "sukisu_release_tag=$SUKISU_RELEASE_TAG"
+            echo "sukisu_commit=$SUKISU_COMMIT"
+            echo "droidspaces_ref=$DROIDSPACES_REF"
+            echo "droidspaces_commit=$DROIDSPACES_COMMIT"
+            echo "ksu_mode=$KSU_MODE"
+            echo "use_prebuilt_lkm=$PREBUILT_LKM"
+            echo "kabi_slots=$KABI_SLOTS"
+            echo "enable_optional_configs=$OPTIONAL_CFG"
+            echo "extra_configs=$EXTRA_CONFIGS"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Determine whether to build
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_TAG: ${{ steps.los.outputs.release_tag }}
+          LOS_DATETIME: ${{ steps.los.outputs.los_datetime }}
+          FORCE_BUILD: ${{ inputs.force_build }}
+        run: |
+          set -euo pipefail
+
+          FORCE="${FORCE_BUILD:-false}"
+          TARGET_TAG="$BASE_TAG"
+          EXISTING="false"
+          SHOULD_BUILD="true"
+          MARKER="LineageOS datetime: ${LOS_DATETIME}"
+
+          check_release() {
+            local tag="$1"
+            gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body 2>/dev/null || return 1
+          }
+
+          if BODY="$(check_release "$BASE_TAG")"; then
+            if grep -Fq "$MARKER" <<< "$BODY"; then
+              EXISTING="true"
+              if [ "$FORCE" = "true" ]; then
+                echo "Release $BASE_TAG already matches datetime=$LOS_DATETIME, forcing rebuild."
+                SHOULD_BUILD="true"
+              else
+                echo "Release $BASE_TAG already built for LineageOS datetime=$LOS_DATETIME. Skipping."
+                SHOULD_BUILD="false"
+              fi
+            else
+              # Same date re-spin with a newer LineageOS datetime; keep previous release intact
+              TARGET_TAG="${BASE_TAG}-${LOS_DATETIME}"
+              echo "Release $BASE_TAG exists with a different datetime; using tag $TARGET_TAG."
+              if BODY2="$(check_release "$TARGET_TAG")"; then
+                EXISTING="true"
+                if grep -Fq "$MARKER" <<< "$BODY2" && [ "$FORCE" != "true" ]; then
+                  echo "Release $TARGET_TAG already built for LineageOS datetime=$LOS_DATETIME. Skipping."
+                  SHOULD_BUILD="false"
+                fi
+              fi
+            fi
+          fi
+
+          {
+            echo "should_build=$SHOULD_BUILD"
+            echo "target_tag=$TARGET_TAG"
+            echo "existing_release=$EXISTING"
+          } >> "$GITHUB_OUTPUT"
+
+  build-kernel:
+    name: Build Droidspaces kernel & SukiSU-Nova images
+    needs: check-lineageos
+    if: needs.check-lineageos.outputs.should_build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      WORK_DIR: /tmp/erhai-work
+      CLANG_DIR: ${{ github.workspace }}/.toolchains/clang
+      KSUD_CACHE_DIR: ${{ github.workspace }}/.toolchains/ksud
+      LOS_VERSION: ${{ needs.check-lineageos.outputs.los_version }}
+      LOS_DATE: ${{ needs.check-lineageos.outputs.los_date }}
+      LOS_DATE_COMPACT: ${{ needs.check-lineageos.outputs.los_date_compact }}
+      LOS_DATETIME: ${{ needs.check-lineageos.outputs.los_datetime }}
+      LOS_TYPE: ${{ needs.check-lineageos.outputs.los_type }}
+      OS_PATCH_LEVEL: ${{ needs.check-lineageos.outputs.os_patch_level }}
+      BUILD_ID: ${{ needs.check-lineageos.outputs.build_id }}
+      TARGET_TAG: ${{ needs.check-lineageos.outputs.target_tag }}
+      EXISTING_RELEASE: ${{ needs.check-lineageos.outputs.existing_release }}
+      KERNEL_BRANCH: ${{ needs.check-lineageos.outputs.kernel_branch }}
+      SUKISU_RELEASE_TAG: ${{ needs.check-lineageos.outputs.sukisu_release_tag }}
+      SUKISU_COMMIT: ${{ needs.check-lineageos.outputs.sukisu_commit }}
+      DROIDSPACES_REF: ${{ needs.check-lineageos.outputs.droidspaces_ref }}
+      DROIDSPACES_COMMIT: ${{ needs.check-lineageos.outputs.droidspaces_commit }}
+      BOOT_URL: ${{ needs.check-lineageos.outputs.boot_url }}
+      BOOT_SHA256: ${{ needs.check-lineageos.outputs.boot_sha256 }}
+      INIT_BOOT_URL: ${{ needs.check-lineageos.outputs.init_boot_url }}
+      INIT_BOOT_SHA256: ${{ needs.check-lineageos.outputs.init_boot_sha256 }}
+      KSU_MODE: ${{ needs.check-lineageos.outputs.ksu_mode }}
+      USE_PREBUILT_LKM: ${{ needs.check-lineageos.outputs.use_prebuilt_lkm }}
+      KABI_SLOTS: ${{ needs.check-lineageos.outputs.kabi_slots }}
+      ENABLE_OPTIONAL_CONFIGS: ${{ needs.check-lineageos.outputs.enable_optional_configs }}
+      EXTRA_CONFIGS: ${{ needs.check-lineageos.outputs.extra_configs }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/share/swift || true
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc \
+            bison \
+            build-essential \
+            cpio \
+            curl \
+            dwarves \
+            flex \
+            gcc-aarch64-linux-gnu \
+            git \
+            jq \
+            libelf-dev \
+            libncurses-dev \
+            libssl-dev \
+            libzstd-dev \
+            patch \
+            python3 \
+            rsync \
+            xz-utils \
+            zstd
+
+      - name: Resolve AOSP Clang revision for LineageOS branch
+        id: clang_meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          AOSP_REV="$(gh api "repos/LineageOS/android/contents/default.xml?ref=${KERNEL_BRANCH}" --jq .content \
+            | base64 -d \
+            | sed -n 's/.*<remote[^>]*name="aosp".*//p; /<remote[^>]*name="aosp"/,/\/>/p' \
+            | grep -oE 'revision="[^"]+"' | head -n1 | cut -d'"' -f2 || true)"
+          CLANG_VER="$(gh api "repos/LineageOS/android_build_soong/contents/cc/config/global.go?ref=${KERNEL_BRANCH}" --jq .content \
+            | base64 -d \
+            | sed -nE 's/.*ClangDefaultVersion[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' \
+            | head -n1 || true)"
+
+          if [ -z "$AOSP_REV" ]; then
+            AOSP_REV="refs/tags/android-17.0.0_r1"
+          fi
+          if [ -z "$CLANG_VER" ]; then
+            CLANG_VER="clang-r584948"
+          fi
+
+          CACHE_KEY="$(echo "clang-${AOSP_REV}-${CLANG_VER}" | tr '/:' '-')"
+          echo "Resolved AOSP_REV=$AOSP_REV, CLANG_VER=$CLANG_VER"
+          {
+            echo "aosp_rev=$AOSP_REV"
+            echo "clang_ver=$CLANG_VER"
+            echo "cache_key=$CACHE_KEY"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore AOSP Clang cache
+        id: clang_cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CLANG_DIR }}
+          key: ${{ steps.clang_meta.outputs.cache_key }}
+
+      - name: Download AOSP Clang toolchain
+        if: steps.clang_cache.outputs.cache-hit != 'true'
+        env:
+          AOSP_REV: ${{ steps.clang_meta.outputs.aosp_rev }}
+          CLANG_VER: ${{ steps.clang_meta.outputs.clang_ver }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$CLANG_DIR"
+
+          download_clang() {
+            local rev="$1"
+            local ver="$2"
+            local url="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/${rev}/${ver}.tar.gz"
+            echo "Downloading $url ..."
+            rm -f /tmp/clang.tar.gz
+            if curl -fL --retry 3 --retry-delay 5 -o /tmp/clang.tar.gz "$url"; then
+              rm -rf "${CLANG_DIR:?}"/*
+              tar -xzf /tmp/clang.tar.gz -C "$CLANG_DIR"
+              rm -f /tmp/clang.tar.gz
+              test -x "$CLANG_DIR/bin/clang"
+              return 0
+            fi
+            return 1
+          }
+
+          if ! download_clang "$AOSP_REV" "$CLANG_VER"; then
+            echo "WARNING: Primary Clang failed; trying fallback refs/tags/android-17.0.0_r1/clang-r584948"
+            if ! download_clang "refs/tags/android-17.0.0_r1" "clang-r584948"; then
+              echo "WARNING: First fallback failed; trying fallback refs/heads/android15-release/clang-r510928"
+              download_clang "refs/heads/android15-release" "clang-r510928"
+            fi
+          fi
+
+      - name: Add Clang to PATH and show versions
+        run: |
+          set -euo pipefail
+          echo "$CLANG_DIR/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$CLANG_DIR/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          "$CLANG_DIR/bin/clang" --version
+          pahole --version
+
+      - name: Clone kernel, SukiSU-Nova, and Droidspaces-OSS sources
+        id: clone
+        run: |
+          set -euo pipefail
+          mkdir -p "$WORK_DIR/out" "$WORK_DIR/stock" "$WORK_DIR/release"
+
+          echo "Cloning $KERNEL_REPO_URL ($KERNEL_BRANCH)..."
+          git clone --depth=1 --branch "$KERNEL_BRANCH" "$KERNEL_REPO_URL" "$WORK_DIR/kernel"
+          KERNEL_SHA="$(git -C "$WORK_DIR/kernel" rev-parse HEAD)"
+          KERNEL_SHORT_SHA="${KERNEL_SHA:0:12}"
+          KVER_MAJOR="$(awk '/^VERSION = /{print $3}' "$WORK_DIR/kernel/Makefile")"
+          KVER_PATCH="$(awk '/^PATCHLEVEL = /{print $3}' "$WORK_DIR/kernel/Makefile")"
+          KVER_SUB="$(awk '/^SUBLEVEL = /{print $3}' "$WORK_DIR/kernel/Makefile")"
+          KERNEL_VERSION="${KVER_MAJOR}.${KVER_PATCH}.${KVER_SUB}"
+          echo "Kernel version: $KERNEL_VERSION ($KERNEL_SHORT_SHA)"
+
+          echo "Cloning $DROIDSPACES_REPO_URL (commit=$DROIDSPACES_COMMIT)..."
+          git clone --depth=1 "$DROIDSPACES_REPO_URL" "$WORK_DIR/Droidspaces-OSS"
+          if ! git -C "$WORK_DIR/Droidspaces-OSS" cat-file -e "${DROIDSPACES_COMMIT}^{commit}" 2>/dev/null; then
+            git -C "$WORK_DIR/Droidspaces-OSS" fetch --depth=1 origin "$DROIDSPACES_COMMIT"
+          fi
+          git -C "$WORK_DIR/Droidspaces-OSS" checkout --detach "$DROIDSPACES_COMMIT"
+          DS_ACTUAL_SHA="$(git -C "$WORK_DIR/Droidspaces-OSS" rev-parse HEAD)"
+          test "$DS_ACTUAL_SHA" = "$DROIDSPACES_COMMIT"
+          DROIDSPACES_SHORT_SHA="${DS_ACTUAL_SHA:0:12}"
+          echo "Droidspaces-OSS: ref=$DROIDSPACES_REF sha=$DROIDSPACES_SHORT_SHA"
+
+          echo "Cloning $SUKISU_REPO_URL (full history for version count, commit=$SUKISU_COMMIT)..."
+          git clone "$SUKISU_REPO_URL" "$WORK_DIR/SukiSU-Nova"
+          git -C "$WORK_DIR/SukiSU-Nova" checkout --detach "$SUKISU_COMMIT"
+          SUKISU_ACTUAL_SHA="$(git -C "$WORK_DIR/SukiSU-Nova" rev-parse HEAD)"
+          test "$SUKISU_ACTUAL_SHA" = "$SUKISU_COMMIT"
+          SUKISU_SHORT_SHA="${SUKISU_ACTUAL_SHA:0:12}"
+          SUKISU_COMMIT_COUNT="$(git -C "$WORK_DIR/SukiSU-Nova" rev-list --count HEAD)"
+          KSU_VERSION="$((30000 + SUKISU_COMMIT_COUNT + 996))"
+          CARGO_LOCK_HASH="$(sha256sum "$WORK_DIR/SukiSU-Nova/Cargo.lock" | awk '{print $1}')"
+          echo "SukiSU-Nova: release_tag=$SUKISU_RELEASE_TAG sha=$SUKISU_SHORT_SHA count=$SUKISU_COMMIT_COUNT KSU_VERSION=$KSU_VERSION"
+
+          {
+            echo "kernel_sha=$KERNEL_SHA"
+            echo "kernel_short_sha=$KERNEL_SHORT_SHA"
+            echo "kernel_version=$KERNEL_VERSION"
+            echo "droidspaces_short_sha=$DROIDSPACES_SHORT_SHA"
+            echo "sukisu_short_sha=$SUKISU_SHORT_SHA"
+            echo "ksu_version=$KSU_VERSION"
+            echo "ksud_cache_key=ksud-x86_64-${SUKISU_SHORT_SHA}-${CARGO_LOCK_HASH:0:16}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Apply live Droidspaces patches and configure kernel
+        id: droidspaces_patch
+        run: |
+          set -euo pipefail
+          KERNEL_DIR="$WORK_DIR/kernel"
+          OUT_DIR="$WORK_DIR/out"
+          DS_DIR="$WORK_DIR/Droidspaces-OSS"
+          DS_DOC="$DS_DIR/Documentation/Kernel-Configuration.md"
+
+          # 1. Fetch & apply latest upstream Droidspaces GKI patches for this kernel version
+          python3 scripts/apply_droidspaces_kabi_patch.py \
+            --kernel-dir "$KERNEL_DIR" \
+            --droidspaces-dir "$DS_DIR" \
+            --slots "$KABI_SLOTS" \
+            --github-output "$GITHUB_OUTPUT"
+          git -C "$KERNEL_DIR" diff include/linux/sched.h
+
+          # 2. Optional built-in SukiSU-Nova (gki mode)
+          CFG_ARGS=(--droidspaces-doc "$DS_DOC")
+          VERIFY_ARGS=(--droidspaces-doc "$DS_DOC")
+          if [ "$ENABLE_OPTIONAL_CONFIGS" != "true" ]; then
+            CFG_ARGS+=(--no-optional)
+            VERIFY_ARGS+=(--no-optional)
+          fi
+          if [ -n "$EXTRA_CONFIGS" ]; then
+            CFG_ARGS+=(--extra-configs "$EXTRA_CONFIGS")
+            VERIFY_ARGS+=(--extra-configs "$EXTRA_CONFIGS")
+          fi
+
+          if [ "$KSU_MODE" = "gki" ]; then
+            echo "Integrating SukiSU-Nova into kernel tree (gki built-in mode)..."
+            ln -sfn "$WORK_DIR/SukiSU-Nova" "$KERNEL_DIR/KernelSU"
+            ln -sfn "../KernelSU/kernel" "$KERNEL_DIR/drivers/kernelsu"
+            grep -q "kernelsu" "$KERNEL_DIR/drivers/Makefile" || \
+              printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> "$KERNEL_DIR/drivers/Makefile"
+            grep -q 'source "drivers/kernelsu/Kconfig"' "$KERNEL_DIR/drivers/Kconfig" || \
+              sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' "$KERNEL_DIR/drivers/Kconfig"
+            CFG_ARGS+=(--enable-ksu-builtin)
+            VERIFY_ARGS+=(--expect-ksu-builtin)
+          fi
+
+          # 3. Edit base defconfig in-place using live Droidspaces-OSS GKI options
+          BASE_DEFCONFIG="$KERNEL_DIR/arch/arm64/configs/$KERNEL_BASE_DEFCONFIG"
+          python3 scripts/apply_droidspaces_config.py apply \
+            --defconfig "$BASE_DEFCONFIG" \
+            "${CFG_ARGS[@]}"
+
+          # 4. Merge config fragments sequentially matching LineageOS kernel.mk
+          read -r -a EXTRA_FLAGS <<< "$KERNEL_ADDITIONAL_FLAGS"
+          MAKE_ARGS=(
+            -C "$KERNEL_DIR"
+            "O=$OUT_DIR"
+            ARCH=arm64
+            LLVM=1
+            LLVM_IAS=1
+            'LOCALVERSION='
+            "${EXTRA_FLAGS[@]}"
+          )
+
+          cp "$BASE_DEFCONFIG" "$OUT_DIR/.config"
+          make "${MAKE_ARGS[@]}" olddefconfig
+
+          read -r -a FRAGMENTS <<< "$KERNEL_CONFIG_FRAGMENTS"
+          for frag in "${FRAGMENTS[@]}"; do
+            frag_path="$KERNEL_DIR/arch/arm64/configs/$frag"
+            echo "Merging config fragment: $frag"
+            (cd "$OUT_DIR" && "$KERNEL_DIR/scripts/kconfig/merge_config.sh" -m -O "$OUT_DIR" "$OUT_DIR/.config" "$frag_path")
+            make "${MAKE_ARGS[@]}" olddefconfig
+          done
+
+          # 5. Verify final merged .config against live Droidspaces-OSS doc + kABI guards
+          python3 scripts/apply_droidspaces_config.py verify \
+            --config "$OUT_DIR/.config" \
+            "${VERIFY_ARGS[@]}"
+
+      - name: Build kernel Image and vmlinux.symvers
+        env:
+          KSU_VERSION: ${{ steps.clone.outputs.ksu_version }}
+        run: |
+          set -euo pipefail
+          KERNEL_DIR="$WORK_DIR/kernel"
+          OUT_DIR="$WORK_DIR/out"
+
+          read -r -a EXTRA_FLAGS <<< "$KERNEL_ADDITIONAL_FLAGS"
+          MAKE_ARGS=(
+            -j"$(nproc)"
+            -C "$KERNEL_DIR"
+            "O=$OUT_DIR"
+            ARCH=arm64
+            LLVM=1
+            LLVM_IAS=1
+            'LOCALVERSION='
+            "${EXTRA_FLAGS[@]}"
+          )
+
+          if [ "$KSU_MODE" = "gki" ]; then
+            MAKE_ARGS+=("KSU_VERSION=$KSU_VERSION" "KSU_BUILD_REF=release")
+          fi
+
+          make "${MAKE_ARGS[@]}" Image vmlinux.symvers
+
+          test -f "$OUT_DIR/arch/arm64/boot/Image"
+          test -f "$OUT_DIR/vmlinux.symvers"
+          cp -f "$OUT_DIR/vmlinux.symvers" "$OUT_DIR/Module.symvers"
+
+          if [ ! -f "$OUT_DIR/usr/include/linux/unistd.h" ]; then
+            echo "UAPI headers missing; running 'make headers'..."
+            make "${MAKE_ARGS[@]}" headers
+          fi
+
+          ls -lh "$OUT_DIR/arch/arm64/boot/Image" "$OUT_DIR/vmlinux.symvers"
+
+      - name: Restore host ksud cache
+        id: ksud_cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.KSUD_CACHE_DIR }}
+          key: ${{ steps.clone.outputs.ksud_cache_key }}
+
+      - name: Build host x86_64 ksud from SukiSU-Nova
+        if: steps.ksud_cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$KSUD_CACHE_DIR"
+          mkdir -p "$WORK_DIR/SukiSU-Nova/userspace/ksud/bin"
+          cargo --version
+          cargo build --release --manifest-path "$WORK_DIR/SukiSU-Nova/userspace/ksud/Cargo.toml"
+          cp "$WORK_DIR/SukiSU-Nova/target/release/ksud" "$KSUD_CACHE_DIR/ksud"
+          chmod +x "$KSUD_CACHE_DIR/ksud"
+          "$KSUD_CACHE_DIR/ksud" --version || true
+
+      - name: Download official LineageOS boot.img and init_boot.img
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 --retry-delay 5 -o "$WORK_DIR/stock/boot.img" "$BOOT_URL"
+          curl -fL --retry 3 --retry-delay 5 -o "$WORK_DIR/stock/init_boot.img" "$INIT_BOOT_URL"
+
+          echo "${BOOT_SHA256}  $WORK_DIR/stock/boot.img" | sha256sum -c -
+          echo "${INIT_BOOT_SHA256}  $WORK_DIR/stock/init_boot.img" | sha256sum -c -
+          ls -lh "$WORK_DIR/stock/boot.img" "$WORK_DIR/stock/init_boot.img"
+
+      - name: Repack boot.img and patch init_boot.img
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KSU_VERSION: ${{ steps.clone.outputs.ksu_version }}
+        run: |
+          set -euo pipefail
+          KSUD_BIN="$KSUD_CACHE_DIR/ksud"
+          KERNEL_DIR="$WORK_DIR/kernel"
+          OUT_DIR="$WORK_DIR/out"
+          STOCK_DIR="$WORK_DIR/stock"
+          REL_DIR="$WORK_DIR/release"
+
+          # Repack official boot.img with custom Droidspaces GKI kernel Image
+          "$KSUD_BIN" boot-kernel repack \
+            --boot "$STOCK_DIR/boot.img" \
+            --kernel "$OUT_DIR/arch/arm64/boot/Image" \
+            --output "$REL_DIR/boot.img"
+
+          if [ "$KSU_MODE" = "lkm" ]; then
+            download_release_asset() {
+              local pattern="$1"
+              local dest="$2"
+              if gh release download "$SUKISU_RELEASE_TAG" \
+                --repo "$SUKISU_REPO_SLUG" \
+                --pattern "$pattern" \
+                --dir "$STOCK_DIR" \
+                --clobber 2>/dev/null; then
+                mv -f "$STOCK_DIR/$pattern" "$dest"
+                return 0
+              fi
+              echo "WARNING: Asset '$pattern' not found in release '$SUKISU_RELEASE_TAG'; falling back to latest release..."
+              gh release download \
+                --repo "$SUKISU_REPO_SLUG" \
+                --pattern "$pattern" \
+                --dir "$STOCK_DIR" \
+                --clobber
+              mv -f "$STOCK_DIR/$pattern" "$dest"
+            }
+
+            if [ "$USE_PREBUILT_LKM" = "true" ]; then
+              echo "Downloading prebuilt android15-6.6 kernelsu.ko..."
+              download_release_asset "lkm-aarch64-android15-6.6_kernelsu.ko" "$REL_DIR/kernelsu.ko"
+            else
+              echo "Building kernelsu.ko against custom kernel tree..."
+              make -j"$(nproc)" -C "$KERNEL_DIR" \
+                "O=$OUT_DIR" \
+                "M=$WORK_DIR/SukiSU-Nova/kernel" \
+                ARCH=arm64 \
+                LLVM=1 \
+                LLVM_IAS=1 \
+                'LOCALVERSION=' \
+                CONFIG_KSU=m \
+                CONFIG_KPM=y \
+                "KSU_VERSION=$KSU_VERSION" \
+                KSU_BUILD_REF=release \
+                KBUILD_MODPOST_WARN=1 \
+                modules
+              cp -f "$WORK_DIR/SukiSU-Nova/kernel/kernelsu.ko" "$REL_DIR/kernelsu.ko"
+              llvm-strip -d "$REL_DIR/kernelsu.ko"
+            fi
+
+            echo "Downloading ksuinit-aarch64..."
+            download_release_asset "ksuinit-aarch64" "$STOCK_DIR/ksuinit-aarch64"
+            chmod +x "$STOCK_DIR/ksuinit-aarch64"
+
+            echo "Patching LineageOS init_boot.img with SukiSU-Nova LKM..."
+            "$KSUD_BIN" boot-patch \
+              -b "$STOCK_DIR/init_boot.img" \
+              -m "$REL_DIR/kernelsu.ko" \
+              -i "$STOCK_DIR/ksuinit-aarch64" \
+              --out "$REL_DIR" \
+              --out-name init_boot.img
+          fi
+
+          cp -f "$OUT_DIR/arch/arm64/boot/Image" "$REL_DIR/Image"
+          ls -lh "$REL_DIR"
+
+      - name: Generate build metadata and checksums
+        env:
+          KERNEL_SHA: ${{ steps.clone.outputs.kernel_sha }}
+          KERNEL_VERSION: ${{ steps.clone.outputs.kernel_version }}
+          APPLIED_PATCHES: ${{ steps.droidspaces_patch.outputs.applied_patches }}
+          RESOLVED_KABI_SLOTS: ${{ steps.droidspaces_patch.outputs.resolved_kabi_slots }}
+          KSU_VERSION: ${{ steps.clone.outputs.ksu_version }}
+        run: |
+          set -euo pipefail
+          REL_DIR="$WORK_DIR/release"
+
+          jq -n \
+            --arg device "$DEVICE_CODENAME" \
+            --arg los_version "$LOS_VERSION" \
+            --arg los_date "$LOS_DATE" \
+            --argjson los_datetime "$LOS_DATETIME" \
+            --arg los_type "$LOS_TYPE" \
+            --arg os_patch_level "$OS_PATCH_LEVEL" \
+            --arg kernel_repo "$KERNEL_REPO_SLUG" \
+            --arg kernel_branch "$KERNEL_BRANCH" \
+            --arg kernel_sha "$KERNEL_SHA" \
+            --arg kernel_version "$KERNEL_VERSION" \
+            --arg ds_repo "$DROIDSPACES_REPO_SLUG" \
+            --arg ds_ref "$DROIDSPACES_REF" \
+            --arg ds_sha "$DROIDSPACES_COMMIT" \
+            --arg applied_patches "$APPLIED_PATCHES" \
+            --arg resolved_kabi_slots "$RESOLVED_KABI_SLOTS" \
+            --arg enable_optional_configs "$ENABLE_OPTIONAL_CONFIGS" \
+            --arg extra_configs "$EXTRA_CONFIGS" \
+            --arg sukisu_repo "$SUKISU_REPO_SLUG" \
+            --arg sukisu_release_tag "$SUKISU_RELEASE_TAG" \
+            --arg sukisu_commit "$SUKISU_COMMIT" \
+            --arg ksu_version "$KSU_VERSION" \
+            --arg ksu_mode "$KSU_MODE" \
+            --arg use_prebuilt_lkm "$USE_PREBUILT_LKM" \
+            --arg boot_sha256 "$BOOT_SHA256" \
+            --arg init_boot_sha256 "$INIT_BOOT_SHA256" \
+            '{
+              device: $device,
+              lineageos: {
+                version: $los_version,
+                date: $los_date,
+                datetime: $los_datetime,
+                type: $los_type,
+                os_patch_level: $os_patch_level,
+                stock_boot_sha256: $boot_sha256,
+                stock_init_boot_sha256: $init_boot_sha256
+              },
+              kernel: {
+                repo: $kernel_repo,
+                branch: $kernel_branch,
+                sha: $kernel_sha,
+                version: $kernel_version
+              },
+              droidspaces_oss: {
+                repo: $ds_repo,
+                ref: $ds_ref,
+                sha: $ds_sha,
+                applied_patches: $applied_patches,
+                resolved_kabi_slots: $resolved_kabi_slots,
+                optional_configs: ($enable_optional_configs == "true"),
+                extra_configs: $extra_configs
+              },
+              sukisu_nova: {
+                repo: $sukisu_repo,
+                release_tag: $sukisu_release_tag,
+                commit: $sukisu_commit,
+                ksu_version: ($ksu_version | tonumber),
+                mode: $ksu_mode,
+                use_prebuilt_lkm: ($use_prebuilt_lkm == "true")
+              }
+            }' > "$REL_DIR/lineage_build_info.json"
+
+          (cd "$REL_DIR" && sha256sum -- * > /tmp/SHA256SUMS.txt)
+          mv -f /tmp/SHA256SUMS.txt "$REL_DIR/SHA256SUMS.txt"
+          cat "$REL_DIR/SHA256SUMS.txt"
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.TARGET_TAG }}
+          path: ${{ env.WORK_DIR }}/release/*
+          retention-days: 30
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KERNEL_SHORT_SHA: ${{ steps.clone.outputs.kernel_short_sha }}
+          KERNEL_VERSION: ${{ steps.clone.outputs.kernel_version }}
+          DROIDSPACES_SHORT_SHA: ${{ steps.clone.outputs.droidspaces_short_sha }}
+          APPLIED_PATCHES: ${{ steps.droidspaces_patch.outputs.applied_patches }}
+          RESOLVED_KABI_SLOTS: ${{ steps.droidspaces_patch.outputs.resolved_kabi_slots }}
+          SUKISU_SHORT_SHA: ${{ steps.clone.outputs.sukisu_short_sha }}
+          KSU_VERSION: ${{ steps.clone.outputs.ksu_version }}
+        run: |
+          set -euo pipefail
+          REL_DIR="$WORK_DIR/release"
+          NOTES_FILE="/tmp/release_notes.md"
+
+          {
+            echo "## OnePlus Pad 2 Pro / Pad 3 (\`erhai\`) — LineageOS ${LOS_VERSION} (${LOS_DATE})"
+            echo ""
+            echo "- LineageOS build: \`${BUILD_ID}\` (\`${LOS_TYPE}\`)"
+            echo "- LineageOS datetime: ${LOS_DATETIME}"
+            echo "- Security patch level: \`${OS_PATCH_LEVEL}\`"
+            echo "- Kernel: \`${KERNEL_REPO_SLUG}@${KERNEL_BRANCH}\` (\`${KERNEL_VERSION}\`, \`${KERNEL_SHORT_SHA}\`)"
+            echo "- Droidspaces-OSS: \`${DROIDSPACES_REF}\` (\`${DROIDSPACES_SHORT_SHA}\`, slots: \`${RESOLVED_KABI_SLOTS}\`, patches: \`${APPLIED_PATCHES}\`, optional configs: \`${ENABLE_OPTIONAL_CONFIGS}\`)"
+            if [ -n "$EXTRA_CONFIGS" ]; then
+              echo "- Extra configs: \`${EXTRA_CONFIGS}\`"
+            fi
+            echo "- SukiSU-Nova: \`${SUKISU_RELEASE_TAG}\` (\`${SUKISU_SHORT_SHA}\`, version code \`${KSU_VERSION}\`, mode: \`${KSU_MODE}\`, prebuilt LKM: \`${USE_PREBUILT_LKM}\`)"
+            echo ""
+            echo "### Flashing (fastboot)"
+            echo ""
+            echo "\`\`\`bash"
+            echo "fastboot flash boot boot.img"
+            if [ "$KSU_MODE" = "lkm" ]; then
+              echo "fastboot flash init_boot init_boot.img"
+            fi
+            echo "fastboot reboot"
+            echo "\`\`\`"
+            echo ""
+            echo "> **Note:** Install the matching **SukiSU Nova** manager APK from [SukiSU-Nova Releases](https://github.com/SukiSU-Nova/SukiSU-Nova/releases). Do **not** enable \`CONFIG_CFS_BANDWIDTH\` or \`CONFIG_CGROUP_PIDS\` without rebuilding all vendor/system kernel modules."
+            echo ""
+            echo "### SHA-256 Checksums"
+            echo ""
+            echo "\`\`\`text"
+            cat "$REL_DIR/SHA256SUMS.txt"
+            echo "\`\`\`"
+          } > "$NOTES_FILE"
+
+          if [ "$EXISTING_RELEASE" = "true" ]; then
+            gh release upload "$TARGET_TAG" "$REL_DIR"/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TARGET_TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "Erhai LineageOS ${LOS_VERSION} (${LOS_DATE}) — Kernel ${KERNEL_VERSION} + SukiSU-Nova ${SUKISU_RELEASE_TAG}" \
+              --notes-file "$NOTES_FILE"
+          else
+            gh release create "$TARGET_TAG" "$REL_DIR"/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Erhai LineageOS ${LOS_VERSION} (${LOS_DATE}) — Kernel ${KERNEL_VERSION} + SukiSU-Nova ${SUKISU_RELEASE_TAG}" \
+              --notes-file "$NOTES_FILE"
+          fi
