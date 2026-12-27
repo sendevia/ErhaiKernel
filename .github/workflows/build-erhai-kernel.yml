@@ -571,7 +571,7 @@ jobs:
             MAKE_ARGS+=("KSU_VERSION=$KSU_VERSION" "KSU_BUILD_REF=release")
           fi
 
-          make "${MAKE_ARGS[@]}" Image vmlinux.symvers
+          make "${MAKE_ARGS[@]}" Image
 
           test -f "$OUT_DIR/arch/arm64/boot/Image"
           test -f "$OUT_DIR/vmlinux.symvers"
