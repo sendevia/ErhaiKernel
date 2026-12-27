@@ -24,7 +24,6 @@ ARM64_MAGIC = b"ARM\x64"
 ARM64_MAGIC_OFFSET = 0x38
 GZIP_MAGIC = b"\x1f\x8b"
 LZ4_LEGACY_MAGIC = b"\x02\x21\x4c\x18"
-CMDLINE_LEN = 1536
 
 # Header layout (v3):
 #   0..8     magic[8]
@@ -40,7 +39,6 @@ CMDLINE_LEN = 1536
 V3_HEADER_FMT = "<8sIIII16sI1536s"
 V3_HEADER_SIZE = struct.calcsize(V3_HEADER_FMT)
 V4_SIGNATURE_OFFSET = V3_HEADER_SIZE
-V4_HEADER_SIZE = V3_HEADER_SIZE + 4
 
 
 def align_up(value: int, alignment: int = PAGE_SIZE) -> int:

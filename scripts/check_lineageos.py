@@ -14,7 +14,6 @@ from typing import Any, cast
 
 DEFAULT_DEVICE = "erhai"
 API_URL_TEMPLATE = "https://download.lineageos.org/api/v2/devices/{device}/builds"
-REQUIRED_IMAGES = ("boot.img", "init_boot.img")
 
 
 def _parse_builds_payload(raw_data: object, source: str) -> list[dict[str, Any]]:
