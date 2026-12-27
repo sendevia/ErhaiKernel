@@ -47,7 +47,7 @@ fastboot reboot
 
 ## 自行触发构建
 
-如果你 Fork 了本仓库，可在 **Actions → Build LineageOS Erhai Kernel & SukiSU-Nova init_boot → Run workflow** 中手动触发构建，按需调整强制重编、上游版本、Root 模式（`lkm` / `gki`）或额外内核选项。
+如果你 Fork 了本仓库，可在 **Actions → Build custom kernel for LineageOS → Run workflow** 中手动触发构建，按需调整强制重编、上游版本、Root 模式（`lkm` / `gki`）或额外内核选项。
 
 ## 上游项目
 
