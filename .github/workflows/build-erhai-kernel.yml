@@ -1,4 +1,4 @@
-name: Build LineageOS Erhai Kernel & SukiSU-Nova init_boot
+name: Build custom kernel for LineageOS
 
 on:
   schedule:
